@@ -1,0 +1,32 @@
+bin/
+obj/
+*.user
+*.vs/
+.vscode/
+*.log
+*.db
+*.bak
+*.cache
+*.tmp
+*.suo
+*.pdb
+*.dll
+*.exe
+*.zip
+*.tar.gz
+*.7z
+*history
+*.http
+*.sln
+*Dockerfile
+
+# 環境特定的配置文件（可能包含敏感信息）
+appsettings.Development.json
+appsettings.Local.json
+secrets.json
+
+# 用戶祕密
+.usersecrets/
+*.http
+*sln
+*Dockerfile
