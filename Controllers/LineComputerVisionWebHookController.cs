@@ -6,63 +6,91 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Logging;
 using System.Net.Http;
 using System.Web;
+using Microsoft.Extensions.Configuration;
 
 namespace isRock.Template
 {
     public class LineComputerVisionWebHookController : isRock.LineBot.LineWebHookControllerBase
     {
-        const string key = "f330xxxxd49341xxxxdc7e7396xxxx7a";
-        const string endpoint = "https://southeastasia.api.cognitive.microsoft.com/";
+        private readonly IConfiguration _configuration;
+
+        public LineComputerVisionWebHookController(IConfiguration configuration)
+        {
+            _configuration = configuration;
+        }
 
         [Route("api/ComputerVision")]
         [HttpPost]
         public IActionResult POST()
         {
-            var AdminUserId = "_______U5e60294b8c__AdminUserId__02d6295b621a_____";
+            var AdminUserId = _configuration["AdminUserId"];
+            var ChannelAccessToken = _configuration["ChannelAccessToken"];
 
             try
             {
+                //驗證必要的配置
+                if (string.IsNullOrEmpty(ChannelAccessToken))
+                {
+                    throw new Exception("ChannelAccessToken 未設定");
+                }
+                
                 //設定ChannelAccessToken
-                this.ChannelAccessToken = "_____________ChannelAccessToken___________________";
+                this.ChannelAccessToken = ChannelAccessToken;
                 //配合Line Verify
-                if (ReceivedMessage.events == null || ReceivedMessage.events.Count() <= 0 ||
-                    ReceivedMessage.events.FirstOrDefault().replyToken == "00000000000000000000000000000000") return Ok();
+                if (ReceivedMessage?.events == null || ReceivedMessage.events.Count() <= 0 ||
+                    ReceivedMessage.events.FirstOrDefault()?.replyToken == "00000000000000000000000000000000") return Ok();
                 //取得Line Event
-                var LineEvent = this.ReceivedMessage.events.FirstOrDefault();
+                var LineEvent = this.ReceivedMessage?.events.FirstOrDefault();
                 var responseMsg = "";
                 //準備回覆訊息
-                if (LineEvent.type.ToLower() == "message" && LineEvent.message.type == "image")
+                if (LineEvent?.type?.ToLower() == "message" && LineEvent.message?.type == "image")
                 {
                     var Bytes = this.GetUserUploadedContent(LineEvent.message.id);
-                    var ret = MakeRequest(endpoint, key, Bytes);
-                    responseMsg = $"captions : {ret.description.captions[0].text} \n JSON: {ret}";
+                    var ret = MakeRequest(Bytes);
+                    responseMsg = $"captions : {ret?.description?.captions?[0]?.text ?? "無法取得描述"} \n JSON: {ret}";
                 }
-                else if (LineEvent.type.ToLower() == "message")
-                    responseMsg = $"收到 event : {LineEvent.type} type: {LineEvent.message.type} ";
+                else if (LineEvent?.type?.ToLower() == "message")
+                    responseMsg = $"收到 event : {LineEvent.type} type: {LineEvent.message?.type ?? "unknown"} ";
                 else
-                    responseMsg = $"收到 event : {LineEvent.type} ";
+                    responseMsg = $"收到 event : {LineEvent?.type ?? "unknown"} ";
                 //回覆訊息
-                this.ReplyMessage(LineEvent.replyToken, responseMsg);
+                if (!string.IsNullOrEmpty(LineEvent?.replyToken))
+                {
+                    this.ReplyMessage(LineEvent.replyToken, responseMsg);
+                }
                 //response OK
                 return Ok();
             }
             catch (Exception ex)
             {
                 //回覆訊息
-                this.PushMessage(AdminUserId, "發生錯誤:\n" + ex.Message);
+                if (!string.IsNullOrEmpty(AdminUserId))
+                {
+                    this.PushMessage(AdminUserId, "發生錯誤:\n" + ex.Message);
+                }
                 //response OK
                 return Ok();
             }
         }
 
-        static dynamic MakeRequest(string endpoint, string subscriptionKey, byte[] byteData)
+        dynamic MakeRequest(byte[] byteData)
         {
+            var key = _configuration["ComputerVisionKey"];
+            var endpoint = _configuration["ComputerVisionEndpoint"];
+
+            if (string.IsNullOrEmpty(key))
+                throw new Exception("ComputerVisionKey 未設定");
+            if (string.IsNullOrEmpty(endpoint))
+                throw new Exception("ComputerVisionEndpoint 未設定");
+            if (byteData == null || byteData.Length == 0)
+                throw new ArgumentException("byteData 不能為空", nameof(byteData));
+
             HttpClient client = new HttpClient();
             string uriBase = endpoint + "vision/v2.1/analyze";
 
             // Request headers.
             client.DefaultRequestHeaders.Add(
-                "Ocp-Apim-Subscription-Key", subscriptionKey);
+                "Ocp-Apim-Subscription-Key", key);
 
             string requestParameters =
                 "visualFeatures=Description";
@@ -88,7 +116,8 @@ namespace isRock.Template
             // Asynchronously get the JSON response.
             string JSON = response.Content.ReadAsStringAsync().Result;
 
-            return Newtonsoft.Json.JsonConvert.DeserializeObject<dynamic>(JSON);
+            var result = Newtonsoft.Json.JsonConvert.DeserializeObject<dynamic>(JSON);
+            return result ?? throw new Exception("無法解析API回應");
         }
     }
 }

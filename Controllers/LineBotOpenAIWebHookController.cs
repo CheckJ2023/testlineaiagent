@@ -25,12 +25,12 @@ namespace isRock.Template
         [HttpPost]
         public IActionResult POST()
         {
-            var AdminUserId = _configuration["AdminUserIdBk"];
+            var AdminUserId = _configuration["MYADMINUSERID"];
 
             try
             {
                 //設定ChannelAccessToken
-                this.ChannelAccessToken = _configuration["ChannelAccessTokenBk"];
+                this.ChannelAccessToken = _configuration["MYCHANNELACCESSTOKEN"];
                 //配合Line Verify
                 if (
                     ReceivedMessage?.events?.Count() <= 0
@@ -43,16 +43,16 @@ namespace isRock.Template
                 var responseMsg = "";
                 
                 //準備回覆訊息
-                if (LineEvent?.type?.ToLower() == "message" && LineEvent.message?.type == "text")
+                if (LineEvent?.type.ToLower() == "message" && LineEvent.message.type == "text")
                 {
-                    if (string.IsNullOrEmpty(LineEvent.message.text) || !LineEvent.message.text.StartsWith("/")) return Ok();
+                    if(!LineEvent.message.text.StartsWith("/")) return Ok();
                     var llm = new LLM(_configuration);
                     responseMsg = llm.getResponse(LineEvent.message.text);
                 }
-                else if (LineEvent?.type?.ToLower() == "message")
-                    responseMsg = $"收到 event : {LineEvent.type} type: {LineEvent.message?.type ?? "unknown"} ";
+                else if (LineEvent?.type.ToLower() == "message")
+                    responseMsg = $"收到 event : {LineEvent.type} type: {LineEvent.message.type} ";
                 else
-                    responseMsg = $"收到 event : {LineEvent?.type ?? "unknown"} ";
+                    responseMsg = $"收到 event : {LineEvent?.type} ";
                 //回覆訊息
                 this.ReplyMessage(LineEvent?.replyToken, responseMsg);
                 //response OK
@@ -61,10 +61,7 @@ namespace isRock.Template
             catch (Exception ex)
             {
                 //回覆訊息
-                if (!string.IsNullOrEmpty(AdminUserId))
-                {
-                    this.PushMessage(AdminUserId, "發生錯誤:\n" + ex.Message);
-                }
+                this.PushMessage(AdminUserId, "發生錯誤:\n" + ex.Message);
                 //response OK
                 return Ok();
             }
@@ -82,10 +79,10 @@ namespace isRock.Template
 
         private string? OpenAIKey => _configuration["MyOpenAIKey"];
         private string? GitHubModelKey => _configuration["MyGitHubModelKey"];
-        private string? AzureOpenAIEndpoint => _configuration["MyAzureOpenAIEndpoint"];
-        private string? AzureOpenAIModelName => _configuration["MyAzureOpenAIModelName"];
-        private string? AzureOpenAIToken => _configuration["MyAzureOpenAIToken"];
-        private string? AzureOpenAIVersion => _configuration["MyAzureOpenAIVersion"];
+        private string? AzureOpenAIEndpoint => _configuration["AzureOpenAIEndpoint"];
+        private string? AzureOpenAIModelName => _configuration["AzureOpenAIModelName"];
+        private string? AzureOpenAIToken => _configuration["AzureOpenAIToken"];
+        private string? AzureOpenAIVersion => _configuration["AzureOpenAIVersion"];
 
         [JsonConverter(typeof(Newtonsoft.Json.Converters.StringEnumConverter))]
         public enum Role
@@ -127,7 +124,7 @@ namespace isRock.Template
                 throw new System.Exception($"Azure OpenAI API 回應錯誤：{responseContent}");
             // Json to Object
             var obj = Newtonsoft.Json.JsonConvert.DeserializeObject<dynamic>(responseContent);
-            return obj?.choices?[0]?.message?.content?.Value ?? "無法取得回應";
+            return obj.choices[0].message.content.Value;
         }
 
         //Call OpenAI API
@@ -154,7 +151,7 @@ namespace isRock.Template
             if (response.StatusCode != System.Net.HttpStatusCode.OK)
                 throw new System.Exception($"OpenAI API 回應錯誤：{responseContent}");
             var obj = Newtonsoft.Json.JsonConvert.DeserializeObject<dynamic>(responseContent);
-            return obj?.choices?[0]?.message?.content?.Value ?? "無法取得回應";
+            return obj.choices[0].message.content.Value;
         }
         //Call OpenAI API
         public static string CallGitHubOpenAIChatAPI(string apiKey, object requestData)
@@ -185,7 +182,7 @@ namespace isRock.Template
             var obj = Newtonsoft.Json.JsonConvert.DeserializeObject<dynamic>(responseContent);
             //string prettyJson2 = Newtonsoft.Json.JsonConvert.SerializeObject(obj);
             //Console.WriteLine(prettyJson2);
-            return obj?.choices?[0]?.message?.content?.Value ?? "無法取得回應";
+            return obj.choices[0].message.content.Value;
         }
 
         /// <summary>
@@ -195,11 +192,6 @@ namespace isRock.Template
         /// <returns></returns>
         public string getResponse(string Message)
         {
-            if (string.IsNullOrEmpty(GitHubModelKey))
-            {
-                return "API 金鑰未設定";
-            }
-
             //建立要傳給 OpenAI API 的訊息內容
             var MessageBody = new
             {
