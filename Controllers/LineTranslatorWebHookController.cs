@@ -15,10 +15,15 @@ namespace isRock.Template
         const string region = "eastasia";
         const string endpoint = "https://api.cognitive.microsofttranslator.com";
 
-        [Route("api/TranslatorBot")]
+        // DISABLED: This controller is not in use
+        [Route("_disabled/api/TranslatorBot")]
         [HttpPost]
         public IActionResult POST()
         {
+            var endpointEnabled = false;
+            if (!endpointEnabled)
+                return NotFound();
+
             var AdminUserId = "_______U5e60294b8c__AdminUserId__02d6295b621a_____";
 
             try

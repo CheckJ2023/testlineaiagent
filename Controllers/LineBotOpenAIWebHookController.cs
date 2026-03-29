@@ -3,9 +3,12 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Net.Http;
 using System.Net.Http.Headers;
+using System.Security.Cryptography;
 using System.Text;
 using System.Threading.Tasks;
+using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Configuration;
 using Newtonsoft.Json;
@@ -15,15 +18,20 @@ namespace isRock.Template
     public class LineBotOpenAIWebHookController : isRock.LineBot.LineWebHookControllerBase
     {
         private readonly IConfiguration _configuration;
+        private readonly IMemoryCache _memoryCache;
 
-        public LineBotOpenAIWebHookController(IConfiguration configuration)
+        // 全服務每天可呼叫 AI 的最大次數（不分用戶）
+        private const int DailyApiCallLimit = 100;
+
+        public LineBotOpenAIWebHookController(IConfiguration configuration, IMemoryCache memoryCache)
         {
             _configuration = configuration;
+            _memoryCache = memoryCache;
         }
-
+        
         [Route("api/LineBotOpenAIWebHook")]
         [HttpPost]
-        public IActionResult POST()
+        public async Task<IActionResult> POST()
         {
             var AdminUserId = _configuration["MYADMINUSERID"];
 
@@ -31,6 +39,11 @@ namespace isRock.Template
             {
                 //設定ChannelAccessToken
                 this.ChannelAccessToken = _configuration["MYCHANNELACCESSTOKEN"];
+
+                var rawBody = await ReadRawBodyAsync();
+                if (!IsValidLineSignature(rawBody))
+                    return Ok();
+
                 //配合Line Verify
                 if (
                     ReceivedMessage?.events?.Count() <= 0
@@ -46,8 +59,20 @@ namespace isRock.Template
                 if (LineEvent?.type.ToLower() == "message" && LineEvent.message.type == "text")
                 {
                     if(!LineEvent.message.text.StartsWith("/")) return Ok();
+
+                    // ── 全服務每日上限：不分用戶最多 100 次 API 呼叫 ──
+                    var dailyCounterKey = $"daily:global:{GetTaipeiDateKey()}";
+                    var dailyCount = _memoryCache.Get<int?>(dailyCounterKey) ?? 0;
+                    if (dailyCount >= DailyApiCallLimit)
+                    {
+                        return Ok();
+                    }
+
+                    _memoryCache.Set(dailyCounterKey, dailyCount + 1);
+                    // ──────────────────────────────────────────
+
                     var llm = new LLM(_configuration);
-                    responseMsg = llm.getResponse(LineEvent.message.text);
+                    responseMsg = await llm.GetResponseAsync(LineEvent.message.text);
                 }
                 else if (LineEvent?.type.ToLower() == "message")
                     responseMsg = $"收到 event : {LineEvent.type} type: {LineEvent.message.type} ";
@@ -58,13 +83,51 @@ namespace isRock.Template
                 //response OK
                 return Ok();
             }
-            catch (Exception ex)
+            catch (Exception)
             {
                 //回覆訊息
-                this.PushMessage(AdminUserId, "發生錯誤:\n" + ex.Message);
+                this.PushMessage(AdminUserId, "發生錯誤，請查看 Cloud Run logs。");
                 //response OK
                 return Ok();
             }
+        }
+
+        private static string GetTaipeiDateKey()
+        {
+            var taipeiNow = DateTimeOffset.UtcNow.ToOffset(TimeSpan.FromHours(8));
+            return taipeiNow.ToString("yyyyMMdd");
+        }
+
+        private async Task<string> ReadRawBodyAsync()
+        {
+            Request.EnableBuffering();
+            Request.Body.Position = 0;
+
+            using var reader = new System.IO.StreamReader(Request.Body, Encoding.UTF8, detectEncodingFromByteOrderMarks: false, bufferSize: 1024, leaveOpen: true);
+            var body = await reader.ReadToEndAsync();
+            Request.Body.Position = 0;
+            return body;
+        }
+
+        private bool IsValidLineSignature(string rawBody)
+        {
+            if (!Request.Headers.TryGetValue("X-Line-Signature", out var signatureHeader))
+                return false;
+
+            var channelSecret = _configuration["MYCHANNELSECRET"];
+            if (string.IsNullOrWhiteSpace(channelSecret))
+                return false;
+
+            using var hmac = new HMACSHA256(Encoding.UTF8.GetBytes(channelSecret));
+            var hash = hmac.ComputeHash(Encoding.UTF8.GetBytes(rawBody ?? string.Empty));
+            var expectedSignature = Convert.ToBase64String(hash);
+
+            var expectedBytes = Encoding.UTF8.GetBytes(expectedSignature);
+            var incomingBytes = Encoding.UTF8.GetBytes(signatureHeader.ToString());
+            if (expectedBytes.Length != incomingBytes.Length)
+                return false;
+
+            return CryptographicOperations.FixedTimeEquals(expectedBytes, incomingBytes);
         }
     }
 
@@ -93,7 +156,7 @@ namespace isRock.Template
         }
 
         //Call Azure OpenAI API
-        public string CallAzureOpenAIChatAPI(
+        public async Task<string> CallAzureOpenAIChatAPIAsync(
             string endpoint,
             string DeploymentName,
             string apiKey,
@@ -101,7 +164,7 @@ namespace isRock.Template
             object requestData
         )
         {
-            var client = new HttpClient();
+            using var client = new HttpClient();
 
             // 設定 API 網址
             var apiUrl =
@@ -117,9 +180,9 @@ namespace isRock.Template
             // 建立 HTTP request 內容
             var content = new StringContent(jsonRequestData, Encoding.UTF8, "application/json");
             // 傳送 HTTP POST request
-            var response = client.PostAsync(apiUrl, content).Result;
+            var response = await client.PostAsync(apiUrl, content);
             // 取得 HTTP response 內容
-            var responseContent = response.Content.ReadAsStringAsync().Result;
+            var responseContent = await response.Content.ReadAsStringAsync();
             if (response.StatusCode != System.Net.HttpStatusCode.OK)
                 throw new System.Exception($"Azure OpenAI API 回應錯誤：{responseContent}");
             // Json to Object
@@ -128,9 +191,9 @@ namespace isRock.Template
         }
 
         //Call OpenAI API
-        public static string CallOpenAIChatAPI(string apiKey, object requestData)
+        public static async Task<string> CallOpenAIChatAPIAsync(string apiKey, object requestData)
         {
-            var client = new HttpClient();
+            using var client = new HttpClient();
 
             // 設定 API 網址
             var apiUrl = $"https://api.openai.com/v1/chat/completions";
@@ -145,18 +208,18 @@ namespace isRock.Template
             // 建立 HTTP request 內容
             var content = new StringContent(jsonRequestData, Encoding.UTF8, "application/json");
             // 傳送 HTTP POST request
-            var response = client.PostAsync(apiUrl, content).Result;
+            var response = await client.PostAsync(apiUrl, content);
             // 取得 HTTP response 內容
-            var responseContent = response.Content.ReadAsStringAsync().Result;
+            var responseContent = await response.Content.ReadAsStringAsync();
             if (response.StatusCode != System.Net.HttpStatusCode.OK)
                 throw new System.Exception($"OpenAI API 回應錯誤：{responseContent}");
             var obj = Newtonsoft.Json.JsonConvert.DeserializeObject<dynamic>(responseContent);
             return obj.choices[0].message.content.Value;
         }
         //Call OpenAI API
-        public static string CallGitHubOpenAIChatAPI(string apiKey, object requestData)
+        public static async Task<string> CallGitHubOpenAIChatAPIAsync(string apiKey, object requestData)
         {
-            var client = new HttpClient();
+            using var client = new HttpClient();
 
             // 設定 API 網址
             var apiUrl = $"https://models.github.ai/inference/chat/completions";
@@ -171,12 +234,12 @@ namespace isRock.Template
             // 建立 HTTP request 內容
             var content = new StringContent(jsonRequestData, Encoding.UTF8, "application/json");
             // 傳送 HTTP POST request
-            var response = client.PostAsync(apiUrl, content).Result;
+            var response = await client.PostAsync(apiUrl, content);
         
             //string prettyJson = Newtonsoft.Json.JsonConvert.SerializeObject(response);
             //Console.WriteLine(prettyJson);
             // 取得 HTTP response 內容
-            var responseContent = response.Content.ReadAsStringAsync().Result;
+            var responseContent = await response.Content.ReadAsStringAsync();
             if (response.StatusCode != System.Net.HttpStatusCode.OK)
                 throw new System.Exception($"GitHub Models API 回應錯誤：{responseContent}");
             var obj = Newtonsoft.Json.JsonConvert.DeserializeObject<dynamic>(responseContent);
@@ -190,7 +253,7 @@ namespace isRock.Template
         /// </summary>
         /// <param name="Message"> User message </param>
         /// <returns></returns>
-        public string getResponse(string Message)
+        public async Task<string> GetResponseAsync(string Message)
         {
             //建立要傳給 OpenAI API 的訊息內容
             var MessageBody = new
@@ -224,7 +287,10 @@ namespace isRock.Template
             //return CallOpenAIChatAPI(OpenAIKey, MessageBody); //👉repleace it with your OpenAI API Key
 
             //呼叫 GitHub Models API 並取得回應
-            var response = CallGitHubOpenAIChatAPI(GitHubModelKey, MessageBody); //👉repleace it with your GitHub Models API Key
+            if (string.IsNullOrWhiteSpace(GitHubModelKey))
+                throw new Exception("GitHub model key is missing.");
+
+            var response = await CallGitHubOpenAIChatAPIAsync(GitHubModelKey, MessageBody); //👉repleace it with your GitHub Models API Key
 
             // 執行驗證邏輯（優先使用有效連結；若都無效仍回報內容）
             try
@@ -241,10 +307,10 @@ namespace isRock.Template
 
                     foreach (var candidate in urlMatches)
                     {
-                        if (!ValidateLinkSync(candidate).Result)
+                        if (!await ValidateLinkSync(candidate))
                             continue;
 
-                        if (!ValidateRelevanceSync(candidate, responseTitle).Result)
+                        if (!await ValidateRelevanceSync(candidate, responseTitle))
                             continue;
 
                         validLink = candidate;
@@ -253,7 +319,7 @@ namespace isRock.Template
 
                     if (!string.IsNullOrEmpty(validLink))
                     {
-                        var realTitle = GetPageTitleSync(validLink).Result;
+                        var realTitle = await GetPageTitleSync(validLink);
                         if (!string.IsNullOrEmpty(realTitle))
                         {
                             response = System.Text.RegularExpressions.Regex.Replace(response,

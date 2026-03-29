@@ -17,10 +17,15 @@ namespace isRock.Template
         const string QnAKey = "👉_______6212d385a____b505e9f";
         const string UnknowAnswer = "不好意思，您可以換個方式問嗎? 我不太明白您的意思...";
 
-        [Route("api/TestQnA")]
+        // DISABLED: This controller is not in use
+        [Route("_disabled/api/TestQnA")]
         [HttpPost]
         public IActionResult POST()
         {
+            var endpointEnabled = false;
+            if (!endpointEnabled)
+                return NotFound();
+
             try
             {
                 //設定ChannelAccessToken(或抓取Web.Config)

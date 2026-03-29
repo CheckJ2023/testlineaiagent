@@ -10,7 +10,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using System.Xml;
 using System.Xml.Linq;
-using Microsoft.AspNetCore.Mvc;
+using Google.Apis.Auth;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Hosting;
@@ -139,7 +139,7 @@ namespace isRock.Template
                     });
                 }
             }
-            catch (Exception ex)
+            catch
             {
                 // Don't expose detailed XML parsing errors in logs
                 Console.WriteLine($"[RSS parse] {feedName} failed");
@@ -188,7 +188,7 @@ namespace isRock.Template
         {
             if (string.IsNullOrWhiteSpace(_apiKey))
             {
-                Console.WriteLine("[Analyzer] Missing MyGitHubModelKey");
+                Console.WriteLine("[Analyzer] Missing required API key configuration");
                 return null;
             }
 
@@ -248,7 +248,7 @@ namespace isRock.Template
 
                 return report;
             }
-            catch (Exception ex)
+            catch
             {
                 // Hide exception details that might leak sensitive information
                 Console.WriteLine($"[Analyzer] Failed to analyze article");
@@ -297,25 +297,109 @@ namespace isRock.Template
         }
 
         [HttpPost("run")]
-        public async Task<IActionResult> RunNow([FromHeader(Name = "X-Admin-Key")] string? adminKey, CancellationToken cancellationToken)
+        public async Task<IActionResult> RunNow(
+            [FromHeader(Name = "X-Admin-Key")] string? adminKey,
+            [FromQuery] bool dryRun = false,
+            [FromQuery] int initialDelaySeconds = 20,
+            CancellationToken cancellationToken = default)
         {
-            // Simple authentication: require admin key header to prevent unauthorized triggering
+            var isSchedulerOidcAuthorized = await IsAuthorizedSchedulerCallAsync(cancellationToken);
             var expectedKey = _configuration["AdminSecretKey"];
-            if (string.IsNullOrWhiteSpace(expectedKey) || adminKey != expectedKey)
+            var isLegacyAdminKeyAuthorized = !string.IsNullOrWhiteSpace(expectedKey) && adminKey == expectedKey;
+
+            if (!isSchedulerOidcAuthorized && !isLegacyAdminKeyAuthorized)
             {
-                return Unauthorized("Invalid or missing admin key");
+                return Unauthorized("Unauthorized trigger request");
+            }
+
+            if (initialDelaySeconds < 0 || initialDelaySeconds > 3600)
+            {
+                return BadRequest("initialDelaySeconds must be between 0 and 3600");
             }
 
             try
             {
+                if (initialDelaySeconds > 0)
+                {
+                    await Task.Delay(TimeSpan.FromSeconds(initialDelaySeconds), cancellationToken);
+                }
+
                 var service = new HourlyNewsAgentService(_configuration, null);
-                await service.TriggerRunAsync(cancellationToken);
-                return Ok("News agent triggered");
+                await service.TriggerRunAsync(cancellationToken, dryRun);
+
+                return Ok(new
+                {
+                    message = "News agent triggered",
+                    dryRun,
+                    initialDelaySeconds
+                });
             }
-            catch (Exception ex)
+            catch
             {
                 // Don't expose internal error details
                 return StatusCode(500, "Failed to trigger news agent");
+            }
+        }
+
+        private async Task<bool> IsAuthorizedSchedulerCallAsync(CancellationToken cancellationToken)
+        {
+            var authHeader = Request.Headers.Authorization.ToString();
+            if (string.IsNullOrWhiteSpace(authHeader) ||
+                !authHeader.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+
+            var token = authHeader["Bearer ".Length..].Trim();
+            if (string.IsNullOrWhiteSpace(token))
+            {
+                return false;
+            }
+
+            var audience = _configuration["SchedulerOidcAudience"]?.Trim();
+            if (string.IsNullOrWhiteSpace(audience))
+            {
+                return false;
+            }
+
+            var allowedServiceAccountEmail = _configuration["SchedulerServiceAccountEmail"]?.Trim();
+
+            try
+            {
+                var payload = await GoogleJsonWebSignature.ValidateAsync(token);
+
+                if (payload == null)
+                {
+                    return false;
+                }
+
+                var tokenAudience = payload.Audience?.ToString();
+                if (!string.Equals(tokenAudience, audience, StringComparison.Ordinal))
+                {
+                    return false;
+                }
+
+                if (payload.Issuer != "https://accounts.google.com" && payload.Issuer != "accounts.google.com")
+                {
+                    return false;
+                }
+
+                if (!payload.EmailVerified)
+                {
+                    return false;
+                }
+
+                if (!string.IsNullOrWhiteSpace(allowedServiceAccountEmail) &&
+                    !string.Equals(payload.Email, allowedServiceAccountEmail, StringComparison.OrdinalIgnoreCase))
+                {
+                    return false;
+                }
+
+                return true;
+            }
+            catch
+            {
+                return false;
             }
         }
     }
@@ -346,24 +430,27 @@ namespace isRock.Template
                 {
                     _logger?.LogError(ex, "HourlyNewsAgentService error");
                 }
-                await Task.Delay(TimeSpan.FromHours(3), stoppingToken);
+                await Task.Delay(TimeSpan.FromHours(12), stoppingToken);
             }
         }
 
-        public async Task TriggerRunAsync(CancellationToken cancellationToken)
+        public async Task TriggerRunAsync(CancellationToken cancellationToken, bool dryRun = false)
         {
             var lineToken = _configuration["MYCHANNELACCESSTOKEN"];
             var targetUser = _configuration["MYADMINUSERID"];
 
-            if (string.IsNullOrWhiteSpace(lineToken))
+            if (!dryRun)
             {
-                _logger?.LogWarning("[Config missing] MYCHANNELACCESSTOKEN not set");
-                return;
-            }
-            if (string.IsNullOrWhiteSpace(targetUser))
-            {
-                _logger?.LogWarning("[Config missing] MYADMINUSERID not set");
-                return;
+                if (string.IsNullOrWhiteSpace(lineToken))
+                {
+                    _logger?.LogWarning("[Config missing] LINE channel access token not configured");
+                    return;
+                }
+                if (string.IsNullOrWhiteSpace(targetUser))
+                {
+                    _logger?.LogWarning("[Config missing] LINE target user ID not configured");
+                    return;
+                }
             }
 
             // Step 1: Crawl real RSS feeds
@@ -392,30 +479,75 @@ namespace isRock.Template
 
             if (!reports.Any())
             {
-                _logger?.LogWarning("AI analysis returned nothing, skipping push");
+                _logger?.LogWarning("AI analysis returned nothing, fallback to raw news push");
+            }
+
+            if (dryRun)
+            {
+                _logger?.LogInformation("Dry-run mode enabled: skip pushing to LINE");
                 return;
             }
 
+            // Credentials are validated above when dryRun is false.
+            var validatedLineToken = lineToken!;
+            var validatedTargetUser = targetUser!;
+
             // Step 3: Push to LINE
-            _logger?.LogInformation($"Pushing {reports.Count} reports to LINE...");
-            foreach (var report in reports)
+            if (reports.Any())
             {
-                if (cancellationToken.IsCancellationRequested) break;
-                var text = "🚨 " + report.Title
-                    + "\n📈 " + (report.Impact ?? "中性")
-                    + "\n🔍 " + (report.Target ?? "無")
-                    + "\n🔗 " + report.Source
-                    + "\n📝 " + (report.Summary ?? "無摘要");
-                try
+                _logger?.LogInformation($"Pushing {reports.Count} AI reports to LINE...");
+                foreach (var report in reports)
                 {
-                    await LinePushHelper.PushTextMessageAsync(lineToken, targetUser, text, cancellationToken);
-                    _logger?.LogInformation($"Pushed: {report.Title}");
+                    if (cancellationToken.IsCancellationRequested) break;
+                    var text = "🚨 " + report.Title
+                        + "\n📈 " + (report.Impact ?? "中性")
+                        + "\n🔍 " + (report.Target ?? "無")
+                        + "\n🔗 " + report.Source
+                        + "\n📝 " + (report.Summary ?? "無摘要");
+                    try
+                    {
+                        await LinePushHelper.PushTextMessageAsync(validatedLineToken, validatedTargetUser, text, cancellationToken);
+                        _logger?.LogInformation($"Pushed: {report.Title}");
+                    }
+                    catch (Exception ex)
+                    {
+                        _logger?.LogError(ex, $"Push failed: {report.Title}");
+                    }
+                    await Task.Delay(500, cancellationToken);
                 }
-                catch (Exception ex)
+            }
+            else
+            {
+                var rawFallbackItems = newsItems.Take(3).ToList();
+                _logger?.LogInformation($"Pushing {rawFallbackItems.Count} raw news items to LINE...");
+
+                foreach (var item in rawFallbackItems)
                 {
-                    _logger?.LogError(ex, $"Push failed: {report.Title}");
+                    if (cancellationToken.IsCancellationRequested) break;
+
+                    var safeDescription = string.IsNullOrWhiteSpace(item.Description)
+                        ? "無摘要"
+                        : item.Description;
+                    if (safeDescription.Length > 80)
+                        safeDescription = safeDescription[..80] + "...";
+
+                    var safeLink = string.IsNullOrWhiteSpace(item.Link) ? "無連結" : item.Link;
+                    var text = "📰 " + item.Title
+                        + "\n🏷️ " + item.FeedName
+                        + "\n📝 " + safeDescription
+                        + "\n🔗 " + safeLink;
+
+                    try
+                    {
+                        await LinePushHelper.PushTextMessageAsync(validatedLineToken, validatedTargetUser, text, cancellationToken);
+                        _logger?.LogInformation($"Fallback pushed: {item.Title}");
+                    }
+                    catch (Exception ex)
+                    {
+                        _logger?.LogError(ex, $"Fallback push failed: {item.Title}");
+                    }
+                    await Task.Delay(500, cancellationToken);
                 }
-                await Task.Delay(500, cancellationToken);
             }
         }
     }

@@ -21,10 +21,15 @@ namespace isRock.Template
             _configuration = configuration;
         }
 
-        [Route("api/LineBotChatGPTWebHook")]
+        // DISABLED: Use LineBotOpenAIWebHookController instead
+        [Route("_disabled/api/LineBotChatGPTWebHook")]
         [HttpPost]
         public IActionResult POST()
         {
+            var endpointEnabled = false;
+            if (!endpointEnabled)
+                return NotFound();
+
             var AdminUserId = _configuration["AdminUserId"];
 
             try

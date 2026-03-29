@@ -9,8 +9,13 @@ builder.WebHost.UseUrls($"http://0.0.0.0:{port}");
 // Add services to the container.
 
 builder.Services.AddControllers();
-// scheduled hourly news agent
-builder.Services.AddHostedService<HourlyNewsAgentService>();
+builder.Services.AddMemoryCache();
+// Enable background worker only when explicitly configured.
+var enableNewsBackgroundService = builder.Configuration.GetValue<bool>("EnableNewsBackgroundService");
+if (enableNewsBackgroundService)
+{
+    builder.Services.AddHostedService<HourlyNewsAgentService>();
+}
 // Learn more about configuring OpenAPI at https://aka.ms/aspnet/openapi
 builder.Services.AddOpenApi();
 

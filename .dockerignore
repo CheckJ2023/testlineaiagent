@@ -1,0 +1,17 @@
+bin/
+obj/
+.git/
+.github/
+.vscode/
+*.user
+*.suo
+*.swp
+*.tmp
+*.log
+*.db
+*.cache
+*.http
+.usersecrets/
+appsettings.Development.json
+appsettings.Local.json
+secrets.json

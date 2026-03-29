@@ -24,10 +24,15 @@ namespace isRock.Template
             _cacheService = cacheService;
         }
 
-        [Route("api/Dify2LineBotWebHook")]
+        // DISABLED: This controller is not in use
+        [Route("_disabled/api/Dify2LineBotWebHook")]
         [HttpPost]
         public IActionResult POST()
         {
+            var endpointEnabled = false;
+            if (!endpointEnabled)
+                    return NotFound();
+
             //如果有需要，可以透過 QueryString 傳入 DifyAPIKey, adminUserId, channelAccessToken
             if (Request.Query.ContainsKey("DifyAPIKey"))
                 DifyAPIKey = Request.Query["DifyAPIKey"].ToString();

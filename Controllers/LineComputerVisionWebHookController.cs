@@ -19,10 +19,15 @@ namespace isRock.Template
             _configuration = configuration;
         }
 
-        [Route("api/ComputerVision")]
+        // DISABLED: This controller is not in use
+        [Route("_disabled/api/ComputerVision")]
         [HttpPost]
         public IActionResult POST()
         {
+            var endpointEnabled = false;
+            if (!endpointEnabled)
+                return NotFound();
+
             var AdminUserId = _configuration["AdminUserId"];
             var ChannelAccessToken = _configuration["ChannelAccessToken"];
 

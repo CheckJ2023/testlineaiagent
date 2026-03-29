@@ -30,3 +30,7 @@ secrets.json
 *.http
 *sln
 *Dockerfile
+*dockerignore
+!Dockerfile
+!.dockerignore
+*.sh

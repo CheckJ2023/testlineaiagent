@@ -15,10 +15,15 @@ namespace isRock.Template
         const string endpoint = "______westus.api.cognitive.microsoft.com_______";
         const string appId = "______32fxxx98-b3d4-4a66-x2f9-8104dxxxxx2f_____";
 
-        [Route("api/LineLUIS")]
+        // DISABLED: This controller is not in use
+        [Route("_disabled/api/LineLUIS")]
         [HttpPost]
         public IActionResult POST()
         {
+            var endpointEnabled = false;
+            if (!endpointEnabled)
+                return NotFound();
+
             var AdminUserId = "_______U5e60294b8c__AdminUserId__02d6295b621a_____";
 
             try
