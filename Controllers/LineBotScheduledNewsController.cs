@@ -437,7 +437,8 @@ namespace isRock.Template
         public async Task TriggerRunAsync(CancellationToken cancellationToken, bool dryRun = false)
         {
             var lineToken = _configuration["MYCHANNELACCESSTOKEN"];
-            var targetUser = _configuration["MYADMINUSERID"];
+            var targetChatId = _configuration["MYGROUPID"];;
+            var targetChatType = ResolveScheduledTargetType(targetChatId);
 
             if (!dryRun)
             {
@@ -446,9 +447,9 @@ namespace isRock.Template
                     _logger?.LogWarning("[Config missing] LINE channel access token not configured");
                     return;
                 }
-                if (string.IsNullOrWhiteSpace(targetUser))
+                if (string.IsNullOrWhiteSpace(targetChatId))
                 {
-                    _logger?.LogWarning("[Config missing] LINE target user ID not configured");
+                    _logger?.LogWarning("[Config missing] LINE scheduled target chat ID not configured");
                     return;
                 }
             }
@@ -490,12 +491,12 @@ namespace isRock.Template
 
             // Credentials are validated above when dryRun is false.
             var validatedLineToken = lineToken!;
-            var validatedTargetUser = targetUser!;
+            var validatedTargetChatId = targetChatId!;
 
             // Step 3: Push to LINE
             if (reports.Any())
             {
-                _logger?.LogInformation($"Pushing {reports.Count} AI reports to LINE...");
+                _logger?.LogInformation($"Pushing {reports.Count} AI reports to LINE {targetChatType}...");
                 foreach (var report in reports)
                 {
                     if (cancellationToken.IsCancellationRequested) break;
@@ -506,7 +507,7 @@ namespace isRock.Template
                         + "\n📝 " + (report.Summary ?? "無摘要");
                     try
                     {
-                        await LinePushHelper.PushTextMessageAsync(validatedLineToken, validatedTargetUser, text, cancellationToken);
+                        await LinePushHelper.PushTextMessageAsync(validatedLineToken, validatedTargetChatId, text, cancellationToken);
                         _logger?.LogInformation($"Pushed: {report.Title}");
                     }
                     catch (Exception ex)
@@ -519,7 +520,7 @@ namespace isRock.Template
             else
             {
                 var rawFallbackItems = newsItems.Take(3).ToList();
-                _logger?.LogInformation($"Pushing {rawFallbackItems.Count} raw news items to LINE...");
+                _logger?.LogInformation($"Pushing {rawFallbackItems.Count} raw news items to LINE {targetChatType}...");
 
                 foreach (var item in rawFallbackItems)
                 {
@@ -539,7 +540,7 @@ namespace isRock.Template
 
                     try
                     {
-                        await LinePushHelper.PushTextMessageAsync(validatedLineToken, validatedTargetUser, text, cancellationToken);
+                        await LinePushHelper.PushTextMessageAsync(validatedLineToken, validatedTargetChatId, text, cancellationToken);
                         _logger?.LogInformation($"Fallback pushed: {item.Title}");
                     }
                     catch (Exception ex)
@@ -549,6 +550,24 @@ namespace isRock.Template
                     await Task.Delay(500, cancellationToken);
                 }
             }
+        }
+
+
+        private static string ResolveScheduledTargetType(string? targetChatId)
+        {
+            if (string.IsNullOrWhiteSpace(targetChatId))
+                return "chat";
+
+            if (targetChatId.StartsWith("C", StringComparison.OrdinalIgnoreCase))
+                return "group";
+
+            if (targetChatId.StartsWith("R", StringComparison.OrdinalIgnoreCase))
+                return "room";
+
+            if (targetChatId.StartsWith("U", StringComparison.OrdinalIgnoreCase))
+                return "user";
+
+            return "chat";
         }
     }
 
