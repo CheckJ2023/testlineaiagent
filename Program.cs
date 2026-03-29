@@ -1,3 +1,5 @@
+using isRock.Template;
+
 var builder = WebApplication.CreateBuilder(args);
 
 // Configure the port for Cloud Run
@@ -7,6 +9,8 @@ builder.WebHost.UseUrls($"http://0.0.0.0:{port}");
 // Add services to the container.
 
 builder.Services.AddControllers();
+// scheduled hourly news agent
+builder.Services.AddHostedService<HourlyNewsAgentService>();
 // Learn more about configuring OpenAPI at https://aka.ms/aspnet/openapi
 builder.Services.AddOpenApi();
 

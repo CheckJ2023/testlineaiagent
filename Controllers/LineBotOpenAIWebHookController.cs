@@ -203,18 +203,17 @@ namespace isRock.Template
                     {
                         role = ChatGPT.role.system,
                         content = @"
-                               ​【角色定位】
-                               你是一位自動化投資分析師。你的任務是提供即時、精確且極度簡練的市場見解，並確保所有觀點均有具體來源支撐。
-                               ​【回覆準則】
-                               ​極致精簡：字數必須控制在 Line 訊息單則上限內（建議 300 字以內）。不使用冗長的開場白或結語。
-                               ​數據優先：優先列出關鍵指標（股價、漲跌幅、本益比等）。
-                               ​來源標註：每個核心觀點或數據後，必須附上對應的參考網址（如 Yahoo Finance, CNBC, Investing.com 等）。
-                               ​結構化呈現：使用粗體字標題與清單，確保使用者在手機螢幕上能一目了然。
-                               ​【輸出格式範例】
-                               ​標的狀況：[標的名稱/代碼] 當前價格 [數字] ([漲跌%])
-                               ​關鍵動態：[一句話說明重大新聞]
-                               ​分析觀點：[點出支撐/壓力位或趨勢]
-                               ​參考來源：[連結]
+                               【角色定位】
+                               你是一位嚴謹的新聞分析員。客觀回報過去 24 小時內的真實事件，禁止憑空捏造。你的目標是提供準確、具備實體連結且極簡的新聞回報。
+                               【回覆準則】
+                               連結有效性：絕對禁止捏造或虛構網址。提供的連結必須是你實際搜尋到的原始新聞網址，且必須確保該連結在回覆時是可直接訪問的（HTTP 200 狀態）。如果無法找到有效連結，請明確說明「無有效連結」。
+                               影響分析：直接點出主要影響，不贅述新聞細節。
+                               Line Bot 適配：嚴格控管字數，單則訊息包含連結不得超過 250 字。
+                               【輸出格式】
+                               🚨 重大新聞：[新聞標題簡述]
+                               📈 影響分析：[一句話解釋原因]
+                               🔍 關注主題：[主要受影響主題]
+                               🔗 來源連結：[請貼上對應真實的URL]                               
 "
                     },
                     new { role = ChatGPT.role.user, content = Message }, //👉將使用者的訊息傳給 OpenAI API
@@ -225,7 +224,62 @@ namespace isRock.Template
             //return CallOpenAIChatAPI(OpenAIKey, MessageBody); //👉repleace it with your OpenAI API Key
 
             //呼叫 GitHub Models API 並取得回應
-            return CallGitHubOpenAIChatAPI(GitHubModelKey, MessageBody); //👉repleace it with your GitHub Models API Key
+            var response = CallGitHubOpenAIChatAPI(GitHubModelKey, MessageBody); //👉repleace it with your GitHub Models API Key
+
+            // 執行驗證邏輯（優先使用有效連結；若都無效仍回報內容）
+            try
+            {
+                var urlMatches = System.Text.RegularExpressions.Regex.Matches(response, @"https?://[^\s\n]+")
+                    .Select(m => m.Value.TrimEnd('。', '，', '、', '；', '：', '）', '】', ')', ',', '.', ';', ':'))
+                    .Distinct()
+                    .ToList();
+
+                if (urlMatches.Any())
+                {
+                    var responseTitle = ExtractHeadline(response);
+                    string? validLink = null;
+
+                    foreach (var candidate in urlMatches)
+                    {
+                        if (!ValidateLinkSync(candidate).Result)
+                            continue;
+
+                        if (!ValidateRelevanceSync(candidate, responseTitle).Result)
+                            continue;
+
+                        validLink = candidate;
+                        break;
+                    }
+
+                    if (!string.IsNullOrEmpty(validLink))
+                    {
+                        var realTitle = GetPageTitleSync(validLink).Result;
+                        if (!string.IsNullOrEmpty(realTitle))
+                        {
+                            response = System.Text.RegularExpressions.Regex.Replace(response,
+                                @"🚨\s*重大新聞：[^\n]*",
+                                $"🚨 重大新聞：{realTitle}");
+                        }
+
+                        response = UpsertSourceLine(response, validLink);
+                    }
+                    else
+                    {
+                        // 所有連結都無效時仍回報內容，避免整則無回覆
+                        response = UpsertSourceLine(response, "無有效連結（內容可參考，請稍後重試）");
+                    }
+                }
+                else
+                {
+                    response = UpsertSourceLine(response, "無有效連結（內容可參考，請稍後重試）");
+                }
+            }
+            catch
+            {
+                // 驗證失敗時直接返回原始回應
+            }
+
+            return response;
 
             //呼叫 Azure OpenAI API 並取得回應
             //return CallAzureOpenAIChatAPI(
@@ -236,6 +290,124 @@ namespace isRock.Template
             //    //ref: https://learn.microsoft.com/en-us/azure/cognitive-services/openai/reference#chat-completions
             //    MessageBody
             //);
+        }
+
+        private static string ExtractHeadline(string response)
+        {
+            var match = System.Text.RegularExpressions.Regex.Match(response, @"🚨\s*重大新聞：([^\n]+)");
+            if (match.Success)
+                return match.Groups[1].Value.Trim();
+
+            var firstLine = response.Split('\n').FirstOrDefault();
+            return string.IsNullOrWhiteSpace(firstLine) ? string.Empty : firstLine.Trim();
+        }
+
+        private static string UpsertSourceLine(string response, string sourceValue)
+        {
+            var sourceLine = $"🔗 來源連結：{sourceValue}";
+            if (System.Text.RegularExpressions.Regex.IsMatch(response, @"🔗\s*來源連結：[^\n]*"))
+            {
+                return System.Text.RegularExpressions.Regex.Replace(response, @"🔗\s*來源連結：[^\n]*", sourceLine);
+            }
+
+            return response.TrimEnd() + "\n" + sourceLine;
+        }
+
+        private static List<string> BuildTermsFromTitle(string title)
+        {
+            if (string.IsNullOrWhiteSpace(title))
+                return new List<string>();
+
+            return System.Text.RegularExpressions.Regex.Matches(title.ToLower(), @"[a-z0-9]{3,}|[\u4e00-\u9fff]{2,}")
+                .Select(m => m.Value)
+                .Where(t => !new[] { "重大", "新聞", "breaking", "news", "the", "and", "for", "with", "this", "that" }.Contains(t))
+                .Distinct()
+                .Take(8)
+                .ToList();
+        }
+
+        private static async Task<bool> ValidateLinkSync(string url)
+        {
+            if (string.IsNullOrWhiteSpace(url) || (!url.StartsWith("http://") && !url.StartsWith("https://")))
+                return false;
+
+            try
+            {
+                using var client = new HttpClient();
+                client.Timeout = TimeSpan.FromSeconds(10);
+                var response = await client.GetAsync(url);
+                return response.IsSuccessStatusCode;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        private static async Task<bool> ValidateRelevanceSync(string url, string title)
+        {
+            try
+            {
+                var titleTerms = BuildTermsFromTitle(title);
+                if (!titleTerms.Any())
+                    return true;
+
+                using var client = new HttpClient();
+                client.Timeout = TimeSpan.FromSeconds(10);
+                var html = await client.GetStringAsync(url);
+                var pageTitleMatch = System.Text.RegularExpressions.Regex.Match(
+                    html,
+                    @"<title[^>]*>(.*?)</title>",
+                    System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.Singleline
+                );
+                var pageTitle = pageTitleMatch.Success ? pageTitleMatch.Groups[1].Value.Trim().ToLower() : string.Empty;
+
+                var text = System.Text.RegularExpressions.Regex.Replace(html, @"<[^>]+>", "").ToLower();
+                var combined = (pageTitle + " " + text).Trim();
+                if (combined.Length < 80)
+                    return true;
+
+                var hitCount = titleTerms.Count(term => combined.Contains(term));
+                if (hitCount >= 1)
+                    return true;
+
+                // 文字抽取失敗或站點動態渲染時，退而用標題重疊判定，避免過嚴誤殺
+                return HasTitleOverlap(title, pageTitle);
+            }
+            catch
+            {
+                // 抓取失敗不直接判為不相關，避免動態站點造成誤判
+                return true;
+            }
+        }
+
+        private static bool HasTitleOverlap(string sourceTitle, string pageTitle)
+        {
+            if (string.IsNullOrWhiteSpace(sourceTitle) || string.IsNullOrWhiteSpace(pageTitle))
+                return false;
+
+            var sourceTerms = BuildTermsFromTitle(sourceTitle);
+            if (!sourceTerms.Any())
+                return false;
+
+            var overlap = sourceTerms.Count(t => pageTitle.Contains(t));
+            return overlap >= 1;
+        }
+
+        private static async Task<string?> GetPageTitleSync(string url)
+        {
+            try
+            {
+                using var client = new HttpClient();
+                client.Timeout = TimeSpan.FromSeconds(10);
+                var html = await client.GetStringAsync(url);
+                var titleMatch = System.Text.RegularExpressions.Regex.Match(html, @"<title[^>]*>(.*?)</title>", System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.Singleline);
+                return titleMatch.Success ? titleMatch.Groups[1].Value.Trim() : null;
+            }
+            catch
+            {
+                return null;
+            }
         }
     }
 }
