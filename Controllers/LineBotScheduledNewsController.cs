@@ -443,18 +443,41 @@ namespace isRock.Template
             var lineToken = _configuration["MYCHANNELACCESSTOKEN"];
 
             // Toggle switches: set EnableGroupNewsPush / EnableUserNewsPush in appsettings.json or env vars
-            var enableGroupPush = _configuration.GetValue<bool>("EnableGroupNewsPush", true);
-            var enableUserPush  = _configuration.GetValue<bool>("EnableUserNewsPush", false);
+            var enableGroupPush = ReadBoolToggle("EnableGroupNewsPush", true);
+            var enableUserPush  = ReadBoolToggle("EnableUserNewsPush", false);
 
-            var groupId = _configuration["MYGROUPID"];
-            var userId  = _configuration["MYUSERID"];
+            var groupId = FirstNonEmpty(
+                _configuration["MYGROUPID"],
+                _configuration["GROUPID"]);
+            var userId = FirstNonEmpty(
+                _configuration["MYUSERID"],
+                _configuration["MYADMINUSERID"],
+                _configuration["USERID"]);
 
             // Build the list of active push targets based on toggles
             var pushTargets = new List<(string Id, string Type)>();
-            if (enableGroupPush && !string.IsNullOrWhiteSpace(groupId))
-                pushTargets.Add((groupId, "group"));
-            if (enableUserPush && !string.IsNullOrWhiteSpace(userId))
-                pushTargets.Add((userId, "user"));
+            if (enableGroupPush)
+            {
+                if (!string.IsNullOrWhiteSpace(groupId))
+                {
+                    pushTargets.Add((groupId, "group"));
+                }
+                else
+                {
+                    _logger?.LogWarning("[Config missing] EnableGroupNewsPush=true but no group id found (supported keys: MYGROUPID, GROUPID)");
+                }
+            }
+            if (enableUserPush)
+            {
+                if (!string.IsNullOrWhiteSpace(userId))
+                {
+                    pushTargets.Add((userId, "user"));
+                }
+                else
+                {
+                    _logger?.LogWarning("[Config missing] EnableUserNewsPush=true but no user id found (supported keys: MYUSERID, MYADMINUSERID, USERID)");
+                }
+            }
 
             if (!dryRun)
             {
@@ -465,7 +488,7 @@ namespace isRock.Template
                 }
                 if (!pushTargets.Any())
                 {
-                    _logger?.LogWarning("[Config missing] No LINE push targets enabled — check EnableGroupNewsPush/EnableUserNewsPush and GROUPID/USERID");
+                    _logger?.LogWarning("[Config missing] No LINE push targets enabled — check EnableGroupNewsPush/EnableUserNewsPush and group/user ID keys");
                     return;
                 }
             }
@@ -570,6 +593,57 @@ namespace isRock.Template
                     }
                 }
             }
+        }
+
+        private bool ReadBoolToggle(string key, bool defaultValue)
+        {
+            if (TryReadBoolLike(key, out var value)) return value;
+
+            var uppercaseKey = key.ToUpperInvariant();
+            if (TryReadBoolLike(uppercaseKey, out value)) return value;
+
+            var snakeUpperKey = Regex.Replace(key, "([a-z])([A-Z])", "$1_$2").ToUpperInvariant();
+            if (TryReadBoolLike(snakeUpperKey, out value)) return value;
+
+            return defaultValue;
+        }
+
+        private bool TryReadBoolLike(string key, out bool value)
+        {
+            var raw = _configuration[key]?.Trim();
+            if (string.IsNullOrWhiteSpace(raw))
+            {
+                value = default;
+                return false;
+            }
+
+            if (bool.TryParse(raw, out value))
+                return true;
+
+            if (raw == "1")
+            {
+                value = true;
+                return true;
+            }
+
+            if (raw == "0")
+            {
+                value = false;
+                return true;
+            }
+
+            value = default;
+            return false;
+        }
+
+        private static string? FirstNonEmpty(params string?[] values)
+        {
+            foreach (var value in values)
+            {
+                if (!string.IsNullOrWhiteSpace(value))
+                    return value;
+            }
+            return null;
         }
 
 
