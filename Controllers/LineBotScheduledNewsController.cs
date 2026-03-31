@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -54,32 +55,35 @@ namespace isRock.Template
         private static readonly (string Url, string Name)[] RssFeeds = new[]
         {
             ("https://feeds.bbci.co.uk/news/rss.xml",                         "BBC News"),
-            ("https://feeds.reuters.com/reuters/topNews",                      "Reuters"),
             ("https://rss.nytimes.com/services/xml/rss/nyt/HomePage.xml",      "NYT"),
             ("https://www.cna.com.tw/rss/aall.aspx",                          "中央社"),
         };
 
         public static async Task<List<RawNewsItem>> FetchTopNewsAsync(int maxPerFeed = 3)
         {
-            var results = new List<RawNewsItem>();
+            var results = new ConcurrentBag<RawNewsItem>();
             using var client = new HttpClient();
-            client.Timeout = TimeSpan.FromSeconds(15);
+            client.Timeout = TimeSpan.FromSeconds(20);
             client.DefaultRequestHeaders.UserAgent.ParseAdd("Mozilla/5.0 (compatible; NewsBot/1.0)");
 
-            foreach (var (feedUrl, feedName) in RssFeeds)
+            var fetchTasks = RssFeeds.Select(async feed =>
             {
+                var (feedUrl, feedName) = feed;
                 try
                 {
                     var xml = await client.GetStringAsync(feedUrl);
                     var items = ParseRss(xml, feedName, maxPerFeed);
-                    results.AddRange(items);
+                    foreach (var item in items)
+                        results.Add(item);
                     Console.WriteLine($"[Crawler] {feedName}: got {items.Count}");
                 }
                 catch (Exception ex)
                 {
                     Console.WriteLine($"[Crawler] {feedName} failed: {ex.Message}");
                 }
-            }
+            });
+
+            await Task.WhenAll(fetchTasks);
 
             return results
                 .OrderByDescending(x => x.Published)
@@ -437,8 +441,20 @@ namespace isRock.Template
         public async Task TriggerRunAsync(CancellationToken cancellationToken, bool dryRun = false)
         {
             var lineToken = _configuration["MYCHANNELACCESSTOKEN"];
-            var targetChatId = _configuration["MYGROUPID"];;
-            var targetChatType = ResolveScheduledTargetType(targetChatId);
+
+            // Toggle switches: set EnableGroupNewsPush / EnableUserNewsPush in appsettings.json or env vars
+            var enableGroupPush = _configuration.GetValue<bool>("EnableGroupNewsPush", true);
+            var enableUserPush  = _configuration.GetValue<bool>("EnableUserNewsPush", false);
+
+            var groupId = _configuration["MYGROUPID"];
+            var userId  = _configuration["MYUSERID"];
+
+            // Build the list of active push targets based on toggles
+            var pushTargets = new List<(string Id, string Type)>();
+            if (enableGroupPush && !string.IsNullOrWhiteSpace(groupId))
+                pushTargets.Add((groupId, "group"));
+            if (enableUserPush && !string.IsNullOrWhiteSpace(userId))
+                pushTargets.Add((userId, "user"));
 
             if (!dryRun)
             {
@@ -447,9 +463,9 @@ namespace isRock.Template
                     _logger?.LogWarning("[Config missing] LINE channel access token not configured");
                     return;
                 }
-                if (string.IsNullOrWhiteSpace(targetChatId))
+                if (!pushTargets.Any())
                 {
-                    _logger?.LogWarning("[Config missing] LINE scheduled target chat ID not configured");
+                    _logger?.LogWarning("[Config missing] No LINE push targets enabled — check EnableGroupNewsPush/EnableUserNewsPush and GROUPID/USERID");
                     return;
                 }
             }
@@ -489,65 +505,69 @@ namespace isRock.Template
                 return;
             }
 
-            // Credentials are validated above when dryRun is false.
+            // Credentials and targets are validated above when dryRun is false.
             var validatedLineToken = lineToken!;
-            var validatedTargetChatId = targetChatId!;
 
-            // Step 3: Push to LINE
-            if (reports.Any())
+            // Step 3: Push to all enabled targets
+            foreach (var (targetId, targetType) in pushTargets)
             {
-                _logger?.LogInformation($"Pushing {reports.Count} AI reports to LINE {targetChatType}...");
-                foreach (var report in reports)
+                _logger?.LogInformation($"Pushing to LINE {targetType}...");
+
+                if (reports.Any())
                 {
-                    if (cancellationToken.IsCancellationRequested) break;
-                    var text = "🚨 " + report.Title
-                        + "\n📈 " + (report.Impact ?? "中性")
-                        + "\n🔍 " + (report.Target ?? "無")
-                        + "\n🔗 " + report.Source
-                        + "\n📝 " + (report.Summary ?? "無摘要");
-                    try
+                    _logger?.LogInformation($"Pushing {reports.Count} AI reports to {targetType}...");
+                    foreach (var report in reports)
                     {
-                        await LinePushHelper.PushTextMessageAsync(validatedLineToken, validatedTargetChatId, text, cancellationToken);
-                        _logger?.LogInformation($"Pushed: {report.Title}");
+                        if (cancellationToken.IsCancellationRequested) break;
+                        var text = "🚨 " + report.Title
+                            + "\n📈 " + (report.Impact ?? "中性")
+                            + "\n🔍 " + (report.Target ?? "無")
+                            + "\n🔗 " + report.Source
+                            + "\n📝 " + (report.Summary ?? "無摘要");
+                        try
+                        {
+                            await LinePushHelper.PushTextMessageAsync(validatedLineToken, targetId, text, cancellationToken);
+                            _logger?.LogInformation($"Pushed to {targetType}: {report.Title}");
+                        }
+                        catch (Exception ex)
+                        {
+                            _logger?.LogError(ex, $"Push to {targetType} failed: {report.Title}");
+                        }
+                        await Task.Delay(500, cancellationToken);
                     }
-                    catch (Exception ex)
-                    {
-                        _logger?.LogError(ex, $"Push failed: {report.Title}");
-                    }
-                    await Task.Delay(500, cancellationToken);
                 }
-            }
-            else
-            {
-                var rawFallbackItems = newsItems.Take(3).ToList();
-                _logger?.LogInformation($"Pushing {rawFallbackItems.Count} raw news items to LINE {targetChatType}...");
-
-                foreach (var item in rawFallbackItems)
+                else
                 {
-                    if (cancellationToken.IsCancellationRequested) break;
+                    var rawFallbackItems = newsItems.Take(3).ToList();
+                    _logger?.LogInformation($"Pushing {rawFallbackItems.Count} raw news items to {targetType}...");
 
-                    var safeDescription = string.IsNullOrWhiteSpace(item.Description)
-                        ? "無摘要"
-                        : item.Description;
-                    if (safeDescription.Length > 80)
-                        safeDescription = safeDescription[..80] + "...";
-
-                    var safeLink = string.IsNullOrWhiteSpace(item.Link) ? "無連結" : item.Link;
-                    var text = "📰 " + item.Title
-                        + "\n🏷️ " + item.FeedName
-                        + "\n📝 " + safeDescription
-                        + "\n🔗 " + safeLink;
-
-                    try
+                    foreach (var item in rawFallbackItems)
                     {
-                        await LinePushHelper.PushTextMessageAsync(validatedLineToken, validatedTargetChatId, text, cancellationToken);
-                        _logger?.LogInformation($"Fallback pushed: {item.Title}");
+                        if (cancellationToken.IsCancellationRequested) break;
+
+                        var safeDescription = string.IsNullOrWhiteSpace(item.Description)
+                            ? "無摘要"
+                            : item.Description;
+                        if (safeDescription.Length > 80)
+                            safeDescription = safeDescription[..80] + "...";
+
+                        var safeLink = string.IsNullOrWhiteSpace(item.Link) ? "無連結" : item.Link;
+                        var text = "📰 " + item.Title
+                            + "\n🏷️ " + item.FeedName
+                            + "\n📝 " + safeDescription
+                            + "\n🔗 " + safeLink;
+
+                        try
+                        {
+                            await LinePushHelper.PushTextMessageAsync(validatedLineToken, targetId, text, cancellationToken);
+                            _logger?.LogInformation($"Fallback pushed to {targetType}: {item.Title}");
+                        }
+                        catch (Exception ex)
+                        {
+                            _logger?.LogError(ex, $"Fallback push to {targetType} failed: {item.Title}");
+                        }
+                        await Task.Delay(500, cancellationToken);
                     }
-                    catch (Exception ex)
-                    {
-                        _logger?.LogError(ex, $"Fallback push failed: {item.Title}");
-                    }
-                    await Task.Delay(500, cancellationToken);
                 }
             }
         }
