@@ -86,7 +86,7 @@ X-Admin-Key: <AdminSecretKey>
 |---|---|
 | `SchedulerOidcAudience` | Cloud Scheduler OIDC 驗證 Audience（服務網址）|
 | `SchedulerServiceAccountEmail` | 允許的 Scheduler Service Account Email |
-| `EnableNewsBackgroundService` | `true` 時啟動背景排程（每 12 小時執行）|
+| `EnableNewsBackgroundService` | `false`（建議）時關閉背景排程，改由外部排程觸發 API |
 | `EnableGroupNewsPush` | 群組推播開關 |
 | `EnableUserNewsPush` | 個人推播開關 |
 
